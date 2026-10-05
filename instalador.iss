@@ -9,7 +9,7 @@ AppUpdatesURL=https://between-bytes-software.com
 DefaultDirName={autopf32}\Between Bytes Software\Guardar Partidas
 DefaultGroupName=Between Bytes Software
 OutputDir=output
-OutputBaseFilename=guardar-partidas
+OutputBaseFilename=guardar-partidas-setup
 SetupIconFile=icono.ico
 Compression=lzma
 SolidCompression=yes
@@ -26,7 +26,7 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Name: "desktopicon"; Description: "Crear acceso directo en el escritorio"; GroupDescription: "Accesos directos:"; Flags: unchecked
 
 [Files]
-Source: "guardar-partidas.exe"; DestDir: "{app}"; DestName: "guardar-partidas.exe"; Flags: ignoreversion
+Source: "guardar-partidas.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: ".env"; DestDir: "{app}"; Flags: ignoreversion
 Source: "icono.ico"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -35,7 +35,7 @@ Name: "{group}\Guardar Partidas"; Filename: "{app}\guardar-partidas.exe"; IconFi
 Name: "{autodesktop}\Guardar Partidas"; Filename: "{app}\guardar-partidas.exe"; IconFilename: "{app}\icono.ico"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\guardar-partidas.exe"; Description: "Ejecutar Guardar Partidas"; Flags: nowait postinstall skipifsilent runhidden
+Filename: "{app}\guardar-partidas.exe"; Description: "Ejecutar Guardar Partidas"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 Type: files; Name: "{app}\.env"
