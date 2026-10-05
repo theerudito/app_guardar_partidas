@@ -21,15 +21,12 @@ func copyToGithub(pathDropbox string, logPath string) error {
 		return fmt.Errorf("faltan variables de entorno GITHUB_USER, GITHUB_TOKEN o GITHUB_REPO")
 	}
 
-	// La misma carpeta de Dropbox será el repo local
 	repoPath := pathDropbox
 
-	// Crear repo remoto si no existe
 	if err := createGithubRepo(githubToken, repoName); err != nil {
 		return fmt.Errorf("error creando repo en GitHub: %w", err)
 	}
 
-	// Inicializar git local si no existe
 	if _, err := os.Stat(filepath.Join(repoPath, ".git")); os.IsNotExist(err) {
 		if err := runGitCommand(repoPath, logPath, "init"); err != nil {
 			return fmt.Errorf("error en git init: %w", err)
