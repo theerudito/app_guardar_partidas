@@ -33,79 +33,189 @@ func copyToGithub(pathDropbox string, logPath string) error {
 	githubToken := os.Getenv("GITHUB_TOKEN")
 	repoName := os.Getenv("GITHUB_REPO")
 
-	repoPath := pathDropbox
-
 	if err := createGithubRepo(githubToken, repoName); err != nil {
-		return fmt.Errorf("error creando repo en GitHub: %w", err)
+		return fmt.Errorf("create GitHub repository: %w", err)
 	}
 
-	if _, err := os.Stat(filepath.Join(repoPath, ".git")); os.IsNotExist(err) {
-		if err := runGitCommand(repoPath, logPath, "init"); err != nil {
-			return fmt.Errorf("error en git init: %w", err)
-		}
-	}
+	remoteURL := fmt.Sprintf("https://github.com/%s/%s.git", githubUser, repoName)
+	return uploadBackup(pathDropbox, logPath, remoteURL, githubUser, githubToken)
+}
 
-	// Configuración de usuario
-	_ = runGitCommand(repoPath, logPath, "config", "user.name", githubUser)
-	_ = runGitCommand(repoPath, logPath, "config", "user.email", fmt.Sprintf("%s@users.noreply.github.com", githubUser))
-
-	// .gitignore opcional
-	if err := ensureGitIgnore(repoPath); err != nil {
-		logsManager(logPath, "WARN", fmt.Sprintf("No se pudo crear .gitignore: %v", err))
-	}
-
-	remoteURLWithToken := fmt.Sprintf("https://%s:%s@github.com/%s/%s.git", githubUser, githubToken, githubUser, repoName)
-	remoteURLClean := fmt.Sprintf("https://github.com/%s/%s.git", githubUser, repoName)
-
-	// Crear o actualizar origin
-	if err := setOrigin(repoPath, logPath, remoteURLWithToken); err != nil {
-		return fmt.Errorf("error configurando remote origin: %w", err)
-	}
-
-	// Forzar rama main
-	currentBranch, _ := getCurrentBranch(repoPath, logPath)
-	if strings.TrimSpace(currentBranch) == "" {
-		if err := runGitCommand(repoPath, logPath, "checkout", "--orphan", "main"); err != nil {
-			return fmt.Errorf("error creando rama main: %w", err)
-		}
-	} else if strings.TrimSpace(currentBranch) != "main" {
-		if err := runGitCommand(repoPath, logPath, "branch", "-M", "main"); err != nil {
-			return fmt.Errorf("error renombrando rama a main: %w", err)
-		}
-	}
-
-	// Agregar todo lo actual
-	if err := runGitCommand(repoPath, logPath, "add", "."); err != nil {
-		return fmt.Errorf("error en git add: %w", err)
-	}
-
-	statusOutput, err := runGitCommandOutput(repoPath, logPath, "status", "--porcelain")
+// uploadBackup builds a new commit on the remote tip, never on the backup folder's
+// potentially unrelated local Git history. Only current top-level ZIPs are copied.
+func uploadBackup(source, logPath, remoteURL, user, token string) error {
+	entries, err := os.ReadDir(source)
 	if err != nil {
-		return fmt.Errorf("error en git status: %w", err)
+		return fmt.Errorf("read backup folder: %w", err)
+	}
+	var names []string
+	for _, entry := range entries {
+		if !strings.EqualFold(filepath.Ext(entry.Name()), ".zip") {
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(source, entry.Name()))
+		if err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("backup artifact %q is not a regular file", entry.Name())
+		}
+		names = append(names, entry.Name())
+	}
+	if len(names) == 0 {
+		return fmt.Errorf("no ZIP backup artifacts to upload")
 	}
 
-	if strings.TrimSpace(statusOutput) == "" {
-		fmt.Println("ℹ️ No hay cambios para subir a GitHub.")
-		logsManager(logPath, "INFO", "No hay cambios para subir a GitHub")
-		_ = runGitCommand(repoPath, logPath, "remote", "set-url", "origin", remoteURLClean)
+	dir, err := os.MkdirTemp("", "guardar-partidas-upload-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	repo := filepath.Join(dir, "repo")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		return err
+	}
+
+	// Git invokes this executable only in askpass mode. No shell script or
+	// token-bearing command line, remote URL, or persisted Git config is needed.
+	askpass, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	env := backupGitEnvironment(askpass, user, token)
+	git := func(args ...string) (string, error) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = env
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			// Remote servers may echo supplied credentials in their diagnostics.
+			message := strings.ReplaceAll(string(output), token, "[redacted]")
+			if token == "" {
+				message = string(output)
+			}
+			return "", fmt.Errorf("git %s failed: %s: %w", args[0], strings.TrimSpace(message), err)
+		}
+		return string(output), nil
+	}
+	if _, err := git("init", "-q"); err != nil {
+		return err
+	}
+	if _, err := git("config", "user.name", user); err != nil {
+		return err
+	}
+	if _, err := git("config", "user.email", fmt.Sprintf("%s@users.noreply.github.com", user)); err != nil {
+		return err
+	}
+	if _, err := git("remote", "add", "origin", remoteURL); err != nil {
+		return err
+	}
+	heads, err := git("ls-remote", "--heads", "origin")
+	if err != nil {
+		return err
+	}
+	hasMain := false
+	for _, line := range strings.Split(strings.TrimSpace(heads), "\n") {
+		if strings.HasSuffix(line, "\trefs/heads/main") {
+			hasMain = true
+		}
+	}
+	if heads != "" && !hasMain {
+		return fmt.Errorf("remote has history but no main branch; upload refused")
+	}
+	if hasMain {
+		if _, err := git("fetch", "origin", "refs/heads/main"); err != nil {
+			return err
+		}
+		if _, err := git("checkout", "-q", "-b", "main", "FETCH_HEAD"); err != nil {
+			return err
+		}
+	} else if _, err := git("checkout", "-q", "-b", "main"); err != nil {
+		return err
+	}
+
+	for _, name := range names {
+		destination := filepath.Join(repo, name)
+		if info, err := os.Lstat(destination); err == nil {
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("remote artifact path %q is not a regular file; upload refused", name)
+			}
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		input, err := os.Open(filepath.Join(source, name))
+		if err != nil {
+			return err
+		}
+		output, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
+		if err != nil {
+			input.Close()
+			return err
+		}
+		_, copyErr := io.Copy(output, input)
+		closeErr := output.Close()
+		input.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if _, err := git("add", "-f", "--", name); err != nil {
+			return err
+		}
+	}
+	staged, err := git("diff", "--cached", "--name-only")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(staged) == "" {
 		return nil
 	}
-
-	// Commit
-	if err := runGitCommand(repoPath, logPath, "commit", "-m", "Backup actualizado"); err != nil {
-		return fmt.Errorf("error en git commit: %w", err)
+	if _, err := git("commit", "-q", "-m", "Update backup artifacts"); err != nil {
+		return err
 	}
-
-	// Subir forzando lo local sobre remoto
-	if err := runGitCommand(repoPath, logPath, "push", "-u", "origin", "main", "--force"); err != nil {
-		return fmt.Errorf("error en git push: %w", err)
+	// A concurrent update rejects this non-forced push rather than rewriting it.
+	if _, err := git("push", "origin", "HEAD:refs/heads/main"); err != nil {
+		return fmt.Errorf("remote changed or push failed; upload refused: %w", err)
 	}
-
-	// Limpiar token del remote
-	_ = runGitCommand(repoPath, logPath, "remote", "set-url", "origin", remoteURLClean)
-
-	logsManager(logPath, "INFO", "Archivos subidos correctamente a GitHub con git push --force")
+	logsManager(logPath, "INFO", "Backup artifacts uploaded to GitHub")
 	return nil
+}
+
+func gitAskpass(out io.Writer, args []string) {
+	if len(args) > 0 && strings.Contains(strings.ToLower(args[0]), "username") {
+		fmt.Fprint(out, os.Getenv("BACKUP_GIT_USER"))
+		return
+	}
+	fmt.Fprint(out, os.Getenv("BACKUP_GIT_TOKEN"))
+}
+
+func backupGitEnvironment(askpass, user, token string) []string {
+	var env []string
+	for _, variable := range os.Environ() {
+		key, _, _ := strings.Cut(variable, "=")
+		key = strings.ToUpper(key)
+		// Drop caller-supplied Git config and transport diagnostics: curl
+		// tracing can write authorization headers outside captured stderr.
+		if key == "GIT_CONFIG" || key == "GIT_CONFIG_COUNT" || key == "GIT_CONFIG_PARAMETERS" ||
+			key == "GIT_CONFIG_GLOBAL" || key == "GIT_CONFIG_SYSTEM" ||
+			key == "GIT_CONFIG_NOSYSTEM" || key == "GIT_ASKPASS" ||
+			key == "GIT_TEMPLATE_DIR" ||
+			strings.HasPrefix(key, "GIT_TRACE") ||
+			key == "GIT_CURL_VERBOSE" || key == "CURL_VERBOSE" ||
+			key == "GIT_HTTP_TRACE" || key == "GIT_HTTP_VERBOSE" ||
+			key == "GIT_TRANSPORT_HELPER_DEBUG" ||
+			key == "GIT_TERMINAL_PROMPT" || key == "BACKUP_GIT_ASKPASS_MODE" ||
+			key == "BACKUP_GIT_USER" || key == "BACKUP_GIT_TOKEN" ||
+			strings.HasPrefix(key, "GIT_CONFIG_KEY_") ||
+			strings.HasPrefix(key, "GIT_CONFIG_VALUE_") {
+			continue
+		}
+		env = append(env, variable)
+	}
+	return append(env,
+		"GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential.helper", "GIT_CONFIG_VALUE_0=",
+		"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS="+askpass, "BACKUP_GIT_ASKPASS_MODE=1",
+		"BACKUP_GIT_USER="+user, "BACKUP_GIT_TOKEN="+token)
 }
 
 func createGithubRepo(token, repo string) error {
@@ -148,59 +258,5 @@ func createGithubRepo(token, repo string) error {
 	}
 
 	bodyBytes, _ := io.ReadAll(resp.Body)
-	return fmt.Errorf("github api (%d): %s", resp.StatusCode, string(bodyBytes))
-}
-
-func setOrigin(repoPath, logPath, remoteURL string) error {
-	err := runGitCommand(repoPath, logPath, "remote", "get-url", "origin")
-	if err != nil {
-		return runGitCommand(repoPath, logPath, "remote", "add", "origin", remoteURL)
-	}
-	return runGitCommand(repoPath, logPath, "remote", "set-url", "origin", remoteURL)
-}
-
-func ensureGitIgnore(repoPath string) error {
-	gitIgnorePath := filepath.Join(repoPath, ".gitignore")
-
-	if _, err := os.Stat(gitIgnorePath); err == nil {
-		return nil
-	}
-
-	content := []byte(".env\nbackup_log.txt\nsaved_games/\n")
-	return os.WriteFile(gitIgnorePath, content, 0644)
-}
-
-func runGitCommand(workDir, logPath string, args ...string) error {
-	cmd := exec.Command("git", args...)
-	cmd.Dir = workDir
-
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		logsManager(logPath, "ERROR", fmt.Sprintf("git %s -> %s", strings.Join(args, " "), string(output)))
-		return fmt.Errorf("%s", strings.TrimSpace(string(output)))
-	}
-
-	logsManager(logPath, "INFO", fmt.Sprintf("git %s", strings.Join(args, " ")))
-	return nil
-}
-
-func runGitCommandOutput(workDir, logPath string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
-	cmd.Dir = workDir
-
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		logsManager(logPath, "ERROR", fmt.Sprintf("git %s -> %s", strings.Join(args, " "), string(output)))
-		return "", fmt.Errorf("%s", strings.TrimSpace(string(output)))
-	}
-
-	return string(output), nil
-}
-
-func getCurrentBranch(workDir, logPath string) (string, error) {
-	output, err := runGitCommandOutput(workDir, logPath, "branch", "--show-current")
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(output), nil
+	return fmt.Errorf("github api (%d): %s", resp.StatusCode, strings.ReplaceAll(string(bodyBytes), token, "[redacted]"))
 }

@@ -23,8 +23,10 @@ GITHUB_REPO=
 DROPBOX_PATH=
 ```
 
-`DROPBOX_PATH` is the existing Dropbox directory (not the backup subdirectory).
-Backups go to `Partidas Juegos` inside that directory when it is available.
+`DROPBOX_PATH` can point to the existing Dropbox root or directly to an existing
+`Partidas Juegos` directory. For a Dropbox root, backups go to its
+`Partidas Juegos` subdirectory; when the configured directory is already named
+`Partidas Juegos`, backups go directly into it without creating a nested copy.
 If it is missing, unavailable, or not configured, backups go to
 `Downloads/Partidas Juegos` under the user's home directory on Linux and Windows.
 The backup directory is created when needed. The legacy `PATH_DROPBOX` and

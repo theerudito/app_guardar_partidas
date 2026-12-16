@@ -11,6 +11,11 @@ import (
 )
 
 func main() {
+	if os.Getenv("BACKUP_GIT_ASKPASS_MODE") == "1" {
+		gitAskpass(os.Stdout, os.Args[1:])
+		return
+	}
+
 	var (
 		folderPath, logPath string
 		folderGames         []GamesList
@@ -97,6 +102,9 @@ func backupFolder(home, dropboxDir string) (string, error) {
 	if dropboxDir != "" {
 		if info, err := os.Stat(dropboxDir); err == nil && info.IsDir() {
 			destination := filepath.Join(dropboxDir, "Partidas Juegos")
+			if filepath.Base(filepath.Clean(dropboxDir)) == "Partidas Juegos" {
+				destination = dropboxDir
+			}
 			if err := os.MkdirAll(destination, 0755); err == nil {
 				probe, err := os.CreateTemp(destination, ".backup-write-*")
 				if err == nil {
