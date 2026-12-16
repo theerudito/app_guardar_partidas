@@ -89,32 +89,36 @@ func isWindowsAbsolutePath(path string) bool {
 }
 
 func configuredDropbox() string {
-	if path := os.Getenv("DROPBOX_PATH"); path != "" {
-		return path
-	}
-	if path := os.Getenv("PATH_DROPBOX"); path != "" {
-		return path
-	}
-	return os.Getenv("path_dropbox")
+	return os.Getenv("DROPBOX_PATH")
 }
 
 func backupFolder(home, dropboxDir string) (string, error) {
 	if dropboxDir != "" {
-		if info, err := os.Stat(dropboxDir); err == nil && info.IsDir() {
+		info, err := os.Stat(dropboxDir)
+		if err != nil && !os.IsNotExist(err) {
+			return "", fmt.Errorf("inspect backup folder %q: %w", dropboxDir, err)
+		}
+		if err == nil && info.IsDir() {
 			destination := filepath.Join(dropboxDir, "Partidas Juegos")
 			if filepath.Base(filepath.Clean(dropboxDir)) == "Partidas Juegos" {
 				destination = dropboxDir
 			}
-			if err := os.MkdirAll(destination, 0755); err == nil {
-				probe, err := os.CreateTemp(destination, ".backup-write-*")
-				if err == nil {
-					closeErr := probe.Close()
-					removeErr := os.Remove(probe.Name())
-					if closeErr == nil && removeErr == nil {
-						return destination, nil
-					}
-				}
+			if err := os.MkdirAll(destination, 0755); err != nil {
+				return "", fmt.Errorf("create backup folder %q: %w", destination, err)
 			}
+			probe, err := os.CreateTemp(destination, ".backup-write-*")
+			if err != nil {
+				return "", fmt.Errorf("backup folder %q is not writable: %w", destination, err)
+			}
+			closeErr := probe.Close()
+			removeErr := os.Remove(probe.Name())
+			if closeErr != nil {
+				return "", fmt.Errorf("close backup folder write probe in %q: %w", destination, closeErr)
+			}
+			if removeErr != nil {
+				return "", fmt.Errorf("remove backup folder write probe in %q: %w", destination, removeErr)
+			}
+			return destination, nil
 		}
 	}
 
