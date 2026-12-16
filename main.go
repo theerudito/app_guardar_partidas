@@ -16,9 +16,9 @@ func main() {
 		folderGames         []GamesList
 	)
 
-	err := godotenv.Load(".env")
-	if err != nil {
-		log.Printf("Aviso: no se encontró archivo .env (%v)", err)
+	envLoadErr := godotenv.Load(".env")
+	if envLoadErr != nil {
+		log.Printf("Could not load .env: %v", envLoadErr)
 	}
 
 	userDirectory, err := os.UserHomeDir()
@@ -27,16 +27,8 @@ func main() {
 		return
 	}
 
-	dropboxDir := filepath.Join(userDirectory, "Dropbox")
-
-	if info, err := os.Stat(dropboxDir); err == nil && info.IsDir() {
-		folderPath = filepath.Join(dropboxDir, "Partidas Juegos")
-	} else {
-		docsDir := filepath.Join(userDirectory, "Documents")
-		folderPath = filepath.Join(docsDir, "Partidas Juegos")
-	}
-
-	if err := os.MkdirAll(folderPath, 0755); err != nil {
+	folderPath, err = backupFolder(userDirectory, configuredDropbox())
+	if err != nil {
 		log.Fatalf("Error al crear carpeta destino: %v", err)
 	}
 
@@ -52,12 +44,7 @@ func main() {
 	}
 
 	for i := range folderGames {
-		clean := filepath.Clean(folderGames[i].GamePath)
-		if filepath.VolumeName(clean) == "" {
-			folderGames[i].GamePath = filepath.Join(userDirectory, clean)
-		} else {
-			folderGames[i].GamePath = clean
-		}
+		folderGames[i].GamePath = resolveGamePath(userDirectory, folderGames[i].GamePath)
 	}
 
 	var excludeFolder = map[string]bool{
@@ -77,4 +64,55 @@ func main() {
 	} else {
 		fmt.Println("✅ Archivos subidos correctamente a GitHub.")
 	}
+}
+
+func resolveGamePath(home, gamePath string) string {
+	clean := filepath.Clean(gamePath)
+	if filepath.IsAbs(clean) || isWindowsAbsolutePath(gamePath) {
+		return clean
+	}
+	return filepath.Join(home, clean)
+}
+
+func isWindowsAbsolutePath(path string) bool {
+	if len(path) < 3 {
+		return false
+	}
+	drive := path[0]
+	return ((drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z')) &&
+		path[1] == ':' && (path[2] == '\\' || path[2] == '/')
+}
+
+func configuredDropbox() string {
+	if path := os.Getenv("DROPBOX_PATH"); path != "" {
+		return path
+	}
+	if path := os.Getenv("PATH_DROPBOX"); path != "" {
+		return path
+	}
+	return os.Getenv("path_dropbox")
+}
+
+func backupFolder(home, dropboxDir string) (string, error) {
+	if dropboxDir != "" {
+		if info, err := os.Stat(dropboxDir); err == nil && info.IsDir() {
+			destination := filepath.Join(dropboxDir, "Partidas Juegos")
+			if err := os.MkdirAll(destination, 0755); err == nil {
+				probe, err := os.CreateTemp(destination, ".backup-write-*")
+				if err == nil {
+					closeErr := probe.Close()
+					removeErr := os.Remove(probe.Name())
+					if closeErr == nil && removeErr == nil {
+						return destination, nil
+					}
+				}
+			}
+		}
+	}
+
+	destination := filepath.Join(home, "Downloads", "Partidas Juegos")
+	if err := os.MkdirAll(destination, 0755); err != nil {
+		return "", fmt.Errorf("create backup folder %q: %w", destination, err)
+	}
+	return destination, nil
 }

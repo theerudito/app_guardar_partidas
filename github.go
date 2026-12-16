@@ -12,14 +12,26 @@ import (
 	"strings"
 )
 
+func githubConfigError() error {
+	var missing []string
+	for _, key := range []string{"GITHUB_USER", "GITHUB_TOKEN", "GITHUB_REPO"} {
+		if os.Getenv(key) == "" {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("missing GitHub configuration: %s; set these keys in .env (or the environment)", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
 func copyToGithub(pathDropbox string, logPath string) error {
+	if err := githubConfigError(); err != nil {
+		return err
+	}
 	githubUser := os.Getenv("GITHUB_USER")
 	githubToken := os.Getenv("GITHUB_TOKEN")
 	repoName := os.Getenv("GITHUB_REPO")
-
-	if githubUser == "" || githubToken == "" || repoName == "" {
-		return fmt.Errorf("faltan variables de entorno GITHUB_USER, GITHUB_TOKEN o GITHUB_REPO")
-	}
 
 	repoPath := pathDropbox
 

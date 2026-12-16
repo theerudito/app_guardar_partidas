@@ -20,7 +20,15 @@ Carpeta_Proyecto/
 GITHUB_USER=
 GITHUB_TOKEN=
 GITHUB_REPO=
+DROPBOX_PATH=
 ```
+
+`DROPBOX_PATH` is the existing Dropbox directory (not the backup subdirectory).
+Backups go to `Partidas Juegos` inside that directory when it is available.
+If it is missing, unavailable, or not configured, backups go to
+`Downloads/Partidas Juegos` under the user's home directory on Linux and Windows.
+The backup directory is created when needed. The legacy `PATH_DROPBOX` and
+`path_dropbox` keys remain supported, in that order, when `DROPBOX_PATH` is unset.
 
 ```
 [
